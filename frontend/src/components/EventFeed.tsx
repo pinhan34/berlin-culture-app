@@ -3,9 +3,10 @@
 import { useState, useMemo, useEffect, useCallback, type ReactNode } from 'react';
 import type { Event, Venue } from '@/lib/types';
 import type { VenueSummary } from '@/lib/eventsServer';
+import { useEventPool } from '@/lib/useEventPool';
 import { getVenueDisplayName, isAggregatorVenue, isSelfVenueKey } from '@/lib/venueCategories';
 import { useLocalStorage } from '@/lib/useLocalStorage';
-import { getInteractions, syncInteraction, type Interaction } from '@/lib/interactions';
+import { getInteractions, type Interaction } from '@/lib/interactions';
 import { buildTasteProfile, scoreEvent, explainEvent, type TasteHints } from '@/lib/recommendations';
 import { getTasteHints, recordVibeHint, recordCommunityHint } from '@/lib/tasteHints';
 import { getEventVibes, VIBE_DEFS, getVibeDef, type Vibe } from '@/lib/vibes';
@@ -61,28 +62,28 @@ const TASTE_THRESHOLD = 3;
 const FOR_YOU_LIMIT = 6;
 
 export function EventFeed({ events, venues }: Props) {
-  // Persisted filter preferences — survive page reload
+  // Favourites and hidden events (shared with other pages via useEventPool)
+  const {
+    favouriteIds,
+    favouriteSet,
+    hiddenIds,
+    hiddenSet,
+    setHiddenIds,
+    handleFavouriteToggle,
+    handleHide,
+  } = useEventPool({ events });
+  // Persisted filters (venue, vibe, community, date) — survive page reloads
   const [venueArray, setVenueArray] = useLocalStorage<number[]>('bca_venues', []);
   const [venueKeyArray, setVenueKeyArray] = useLocalStorage<string[]>('bca_venue_keys', []);
   const [dateRange, setDateRange] = useLocalStorage<string>('bca_date', 'all');
-  const [favouriteIds, setFavouriteIds] = useLocalStorage<number[]>('bca_favourites', []);
   const [selectedVibe, setSelectedVibe] = useLocalStorage<Vibe | null>('bca_vibe', null);
   const [selectedCommunity, setSelectedCommunity] = useLocalStorage<Community | null>('bca_community', null);
-  const [hiddenIds, setHiddenIds] = useLocalStorage<number[]>('bca_hidden', []);
-
   // Session-only UI state
   const [showFavourites, setShowFavourites] = useState(false);
   const [showMore, setShowMore] = useState(false);
 
   const selectedVenues = useMemo(() => new Set(venueArray), [venueArray]);
   const selectedVenueKeys = useMemo(() => new Set(venueKeyArray), [venueKeyArray]);
-  const favouriteSet = useMemo(() => new Set(favouriteIds), [favouriteIds]);
-  const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
-  const eventById = useMemo(() => {
-    const m = new Map<number, Event>();
-    for (const e of events) m.set(e.id, e);
-    return m;
-  }, [events]);
 
   const dateWindow = useMemo(() => getDateWindow(dateRange), [dateRange]);
 
@@ -320,21 +321,6 @@ export function EventFeed({ events, venues }: Props) {
 
   function toggleVenueKey(key: string) {
     setVenueKeyArray(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]);
-  }
-
-  function handleFavouriteToggle(eventId: number) {
-    const adding = !favouriteSet.has(eventId);
-    setFavouriteIds(prev =>
-      prev.includes(eventId) ? prev.filter(id => id !== eventId) : [...prev, eventId],
-    );
-    if (adding) syncInteraction(eventId, 'favourite', { venueId: eventById.get(eventId)?.venue_id });
-  }
-
-  function handleHide(eventId: number) {
-    if (!hiddenSet.has(eventId)) {
-      syncInteraction(eventId, 'hide', { venueId: eventById.get(eventId)?.venue_id });
-    }
-    setHiddenIds(prev => (prev.includes(eventId) ? prev : [...prev, eventId]));
   }
 
   function handleSelectVibe(vibe: Vibe | null) {
