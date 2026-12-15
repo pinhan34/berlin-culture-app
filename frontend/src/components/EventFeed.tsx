@@ -71,6 +71,8 @@ export function EventFeed({ events, venues }: Props) {
     setHiddenIds,
     handleFavouriteToggle,
     handleHide,
+    qualityEvents,
+    cappedEvents,
   } = useEventPool({ events });
   // Persisted filters (venue, vibe, community, date) — survive page reloads
   const [venueArray, setVenueArray] = useLocalStorage<number[]>('bca_venues', []);
@@ -86,37 +88,6 @@ export function EventFeed({ events, venues }: Props) {
   const selectedVenueKeys = useMemo(() => new Set(venueKeyArray), [venueKeyArray]);
 
   const dateWindow = useMemo(() => getDateWindow(dateRange), [dateRange]);
-
-  // Quality filter + URL-level dedup (NO cap) — the full pool a user can reach.
-  const qualityEvents = useMemo(() => {
-    const seenUrls = new Set<string>();
-    return events.filter(e => {
-      if (!isQualityEvent(e)) return false;
-      // Deduplicate by event_url: same URL from multiple scraper runs = same event
-      if (e.event_url) {
-        if (seenUrls.has(e.event_url)) return false;
-        seenUrls.add(e.event_url);
-      }
-      return true;
-    });
-  }, [events]);
-
-  // Per-venue display cap on top of the quality pool — tames the DEFAULT feed so no
-  // single aggregator (e.g. the QUEER EVENTS Berlin Telegram feed) dominates the page.
-  const cappedEvents = useMemo(() => {
-    const countByBucket = new Map<string, number>();
-    return qualityEvents.filter(e => {
-      // Cap value is still keyed by source (venue_id) — the numbers describe how
-      // much of an aggregator's total volume to allow. The counter itself is keyed
-      // by real venue (see venueBucketKey), so that volume is now spread per-venue.
-      const cap = VENUE_CAP_OVERRIDES[e.venue_id] ?? VENUE_DISPLAY_CAP;
-      const key = venueBucketKey(e);
-      const n = countByBucket.get(key) ?? 0;
-      if (n >= cap) return false;
-      countByBucket.set(key, n + 1);
-      return true;
-    });
-  }, [qualityEvents]);
 
   // Once the user actively filters (community / vibe / venue / favourites), we drop the
   // cap and filter the full pool — so tapping "Queer Berlin" reveals the WHOLE queer feed,

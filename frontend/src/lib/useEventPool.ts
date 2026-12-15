@@ -4,6 +4,8 @@ import { useMemo } from 'react';
 import type { Event } from './types';
 import { useLocalStorage } from './useLocalStorage';
 import { syncInteraction } from './interactions';
+import {isQualityEvent, venueBucketKey , VENUE_DISPLAY_CAP, VENUE_CAP_OVERRIDES} from './feed';
+
 
 interface EventPoolInput {
     events: Event[];
@@ -24,6 +26,34 @@ export function useEventPool({ events }: EventPoolInput) {
         }
         return map;
     }, [events]);
+
+    const qualityEvents = useMemo(() => {
+    const seenUrls = new Set<string>();
+    return events.filter(e => {
+      if (!isQualityEvent(e)) return false;
+      // Deduplicate by event_url: same URL from multiple scraper runs = same event
+      if (e.event_url) {
+        if (seenUrls.has(e.event_url)) return false;
+        seenUrls.add(e.event_url);
+      }
+      return true;
+    });
+  }, [events]);
+
+  const cappedEvents = useMemo(() => {
+    const countSources = new Map<string, number>();
+    const keptEvents: Event[] = [];
+    for (const e of qualityEvents) {  
+        const bucketKey = venueBucketKey(e);
+        const currentCount = countSources.get(bucketKey) || 0;
+        const venueCap = VENUE_CAP_OVERRIDES[e.venue_id] ?? VENUE_DISPLAY_CAP;
+        if (currentCount >= venueCap) 
+            continue;
+        countSources.set(bucketKey, currentCount + 1);
+        keptEvents.push(e);
+    }
+    return keptEvents;
+  }, [qualityEvents]);
 
     const handleFavouriteToggle = (eventId: number) => {
         const adding = !favouriteSet.has(eventId);
@@ -53,6 +83,8 @@ export function useEventPool({ events }: EventPoolInput) {
         favouriteSet,
         hiddenIds,
         hiddenSet,
+        qualityEvents,
+        cappedEvents,
         setHiddenIds, // for "Show all again", which calls setHiddenIds([])
         eventById,
         handleFavouriteToggle,
