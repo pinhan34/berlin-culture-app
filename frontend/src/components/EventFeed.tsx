@@ -6,9 +6,6 @@ import type { VenueSummary } from '@/lib/eventsServer';
 import { useEventPool } from '@/lib/useEventPool';
 import { getVenueDisplayName, isAggregatorVenue, isSelfVenueKey } from '@/lib/venueCategories';
 import { useLocalStorage } from '@/lib/useLocalStorage';
-import { getInteractions, type Interaction } from '@/lib/interactions';
-import { buildTasteProfile, scoreEvent, explainEvent, type TasteHints } from '@/lib/recommendations';
-import { getTasteHints, recordVibeHint, recordCommunityHint } from '@/lib/tasteHints';
 import { getEventVibes, VIBE_DEFS, getVibeDef, type Vibe } from '@/lib/vibes';
 import { getEventCommunities, getCommunityDef, type Community } from '@/lib/communities';
 import { EventCard } from './EventCard';
@@ -27,37 +24,26 @@ import {
   dateRangeLabel,
   timeAgo,
   groupByDate,
-  venueBucketKey,
   interleaveByVenue,
-  isQualityEvent,
-  VENUE_DISPLAY_CAP,
-  VENUE_CAP_OVERRIDES,
 } from '@/lib/feed';
 import { MoodTiles } from './MoodTiles';
 import { CommunityLanes } from './CommunityLanes';
 import { CalendarSubscribe } from './CalendarSubscribe';
 import { ActiveFilters, type ActiveFilterChip } from './ActiveFilters';
+import { explainEvent, scoreEvent } from '@/lib/recommendations';
+import { recordCommunityHint, recordVibeHint } from '@/lib/tasteHints';
 
 interface Props {
   events: Event[];
   venues: Venue[];
 }
 
-/** Events scraped within this window are considered "new". */
-const NEW_WINDOW_HOURS = 48;
 /** Max cards shown in the "Just added" strip. */
 const JUST_ADDED_LIMIT = 6;
-/**
- * If more than this fraction of all events are "new" (e.g. right after a full
- * DB wipe + re-scrape), the freshness UI is noise — suppress it.
- */
-const FRESH_NOISE_THRESHOLD = 0.4;
 
 /** Valid vibe keys — used to discard a persisted vibe that has since been retired. */
 const VALID_VIBES = new Set<Vibe>(VIBE_DEFS.map(d => d.vibe));
 
-/** Minimum taste signals (clicks/saves/favourites) before personalization kicks in. */
-const TASTE_THRESHOLD = 3;
 /** Max cards shown in the "For you" row. */
 const FOR_YOU_LIMIT = 6;
 
@@ -73,7 +59,15 @@ export function EventFeed({ events, venues }: Props) {
     handleHide,
     qualityEvents,
     cappedEvents,
+    mounted,
+    setHints,
+    profile,
+    hasTaste,
+    newIds,
+    lastUpdated,
+    isFreshData,
   } = useEventPool({ events });
+  
   // Persisted filters (venue, vibe, community, date) — survive page reloads
   const [venueArray, setVenueArray] = useLocalStorage<number[]>('bca_venues', []);
   const [venueKeyArray, setVenueKeyArray] = useLocalStorage<string[]>('bca_venue_keys', []);
@@ -97,35 +91,6 @@ export function EventFeed({ events, venues }: Props) {
     selectedVenueKeys.size > 0 || showFavourites;
   const baseEvents = hasActiveContentFilter ? qualityEvents : cappedEvents;
 
-  // Freshness — which events were scraped recently, and when the data was last refreshed.
-  const { newIds, lastUpdated, isFreshData } = useMemo(() => {
-    const now = Date.now();
-    const windowMs = NEW_WINDOW_HOURS * 3_600_000;
-    const ids = new Set<number>();
-    let maxCreated = 0;
-    for (const e of cappedEvents) {
-      const created = e.created_at ? new Date(e.created_at).getTime() : 0;
-      if (created > maxCreated) maxCreated = created;
-      if (created > 0 && now - created <= windowMs) ids.add(e.id);
-    }
-    // Suppress freshness UI when almost everything is "new" (e.g. after a wipe).
-    const fresh =
-      cappedEvents.length > 0 &&
-      ids.size > 0 &&
-      ids.size / cappedEvents.length < FRESH_NOISE_THRESHOLD;
-    return { newIds: ids, lastUpdated: maxCreated, isFreshData: fresh };
-  }, [cappedEvents]);
-
-  // Avoid hydration mismatch: load client-only signals (timestamps, taste) after mount.
-  const [mounted, setMounted] = useState(false);
-  const [interactions, setInteractions] = useState<Interaction[]>([]);
-  const [hints, setHints] = useState<TasteHints>({});
-  useEffect(() => {
-    setMounted(true);
-    setInteractions(getInteractions());
-    setHints(getTasteHints());
-  }, []);
-
   // Discard a persisted vibe that no longer exists (e.g. the retired "queer"
   // vibe, now a Community lane) so it can't get stuck as an invisible filter.
   useEffect(() => {
@@ -133,12 +98,7 @@ export function EventFeed({ events, venues }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedVibe]);
 
-  // Taste profile from local signals (clicks, calendar saves, favourites).
-  const profile = useMemo(
-    () => buildTasteProfile(cappedEvents, interactions, favouriteIds, hiddenIds, hints),
-    [cappedEvents, interactions, favouriteIds, hiddenIds, hints],
-  );
-  const hasTaste = mounted && profile.totalSignals >= TASTE_THRESHOLD;
+  
 
   // Shared "This week" block: computed after mount (needs the client clock), and
   // deliberately ignores every filter and taste signal so all visitors see the same list.

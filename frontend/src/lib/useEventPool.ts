@@ -1,18 +1,39 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Event } from './types';
 import { useLocalStorage } from './useLocalStorage';
-import { syncInteraction } from './interactions';
+import { getInteractions, Interaction, syncInteraction } from './interactions';
 import {isQualityEvent, venueBucketKey , VENUE_DISPLAY_CAP, VENUE_CAP_OVERRIDES} from './feed';
+import { buildTasteProfile, TasteHints } from './recommendations';
+import { getTasteHints } from './tasteHints';
 
 
 interface EventPoolInput {
     events: Event[];
 }
 
+/** Events scraped within this window are considered "new". */
+const NEW_WINDOW_HOURS = 48;
+
+/**
+ * If more than this fraction of all events are "new" (e.g. right after a full
+ * DB wipe + re-scrape), the freshness UI is noise — suppress it.
+ */
+const FRESH_NOISE_THRESHOLD = 0.4;
+
 export function useEventPool({ events }: EventPoolInput) {
-    // Favourites and hidden events
+    
+    const [mounted, setMounted] = useState(false);
+    const [interactions, setInteractions] = useState<Interaction[]>([]);
+    const [hints, setHints] = useState<TasteHints>({});
+    useEffect(() => {
+        setMounted(true);
+        setInteractions(getInteractions());
+        setHints(getTasteHints());
+      }, []);
+
+    
 
     const [favouriteIds, setFavouriteIds] = useLocalStorage<number[]>('bca_favourites', []);
     const [hiddenIds, setHiddenIds] = useLocalStorage<number[]>('bca_hidden', []);
@@ -27,6 +48,8 @@ export function useEventPool({ events }: EventPoolInput) {
         return map;
     }, [events]);
 
+    /** Minimum taste signals (clicks/saves/favourites) before personalization kicks in. */
+    const TASTE_THRESHOLD = 3;
     const qualityEvents = useMemo(() => {
     const seenUrls = new Set<string>();
     return events.filter(e => {
@@ -55,6 +78,33 @@ export function useEventPool({ events }: EventPoolInput) {
     return keptEvents;
   }, [qualityEvents]);
 
+  // Freshness — which events were scraped recently, and when the data was last refreshed.
+    const { newIds, lastUpdated, isFreshData } = useMemo(() => {
+      const now = Date.now();
+      const windowMs = NEW_WINDOW_HOURS * 3_600_000;
+      const ids = new Set<number>();
+      let maxCreated = 0;
+      for (const e of cappedEvents) {
+        const created = e.created_at ? new Date(e.created_at).getTime() : 0;
+        if (created > maxCreated) maxCreated = created;
+        if (created > 0 && now - created <= windowMs) ids.add(e.id);
+      }
+      // Suppress freshness UI when almost everything is "new" (e.g. after a wipe).
+      const fresh =
+        cappedEvents.length > 0 &&
+        ids.size > 0 &&
+        ids.size / cappedEvents.length < FRESH_NOISE_THRESHOLD;
+      return { newIds: ids, lastUpdated: maxCreated, isFreshData: fresh };
+    }, [cappedEvents]);
+
+    // Taste profile from local signals (clicks, calendar saves, favourites).
+    const profile = useMemo(
+        () => buildTasteProfile(cappedEvents, interactions, favouriteIds, hiddenIds, hints),
+        [cappedEvents, interactions, favouriteIds, hiddenIds, hints],
+      );
+    const hasTaste = mounted && profile.totalSignals >= TASTE_THRESHOLD;
+    // Favourites and hidden events
+
     const handleFavouriteToggle = (eventId: number) => {
         const adding = !favouriteSet.has(eventId);
         if (adding) {
@@ -79,6 +129,10 @@ export function useEventPool({ events }: EventPoolInput) {
     };
 
     return {
+        mounted,      
+        setHints,     
+        profile,      
+        hasTaste,
         favouriteIds,
         favouriteSet,
         hiddenIds,
@@ -89,5 +143,8 @@ export function useEventPool({ events }: EventPoolInput) {
         eventById,
         handleFavouriteToggle,
         handleHide,
+        newIds,
+        lastUpdated,
+        isFreshData,
     };
 }
