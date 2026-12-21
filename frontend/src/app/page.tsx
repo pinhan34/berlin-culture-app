@@ -3,7 +3,6 @@ import { VenueStrip } from '@/components/VenueStrip';
 import { HowItWorks } from '@/components/HowItWorks';
 import { ClickStats } from '@/components/ClickStats';
 import { NewsletterSignup } from '@/components/NewsletterSignup';
-import { TrendingStrip } from '@/components/TrendingStrip';
 import type { Event, Venue } from '@/lib/types';
 import { SITE_URL, SITE_NAME } from '@/lib/site';
 import { getTrendingScores } from '@/lib/trendingServer';
@@ -101,8 +100,6 @@ export default async function Home() {
       <ClickStats />
 
       <VenueStrip venues={venues} />
-
-      <TrendingStrip events={trendingEvents} />
 
       <EventFeed events={events} venues={venues} />
 
