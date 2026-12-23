@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback, type ReactNode } from 'react';
+import { useState, useMemo, useEffect, type ReactNode } from 'react';
 import type { Event, Venue } from '@/lib/types';
 import type { VenueSummary } from '@/lib/eventsServer';
 import { useEventPool } from '@/lib/useEventPool';
+import { useFilters } from '@/lib/useFilters';
 import { getVenueDisplayName, isAggregatorVenue, isSelfVenueKey } from '@/lib/venueCategories';
-import { useLocalStorage } from '@/lib/useLocalStorage';
 import { getEventVibes, VIBE_DEFS, getVibeDef, type Vibe } from '@/lib/vibes';
 import { getEventCommunities, getCommunityDef, type Community } from '@/lib/communities';
 import { EventCard } from './EventCard';
@@ -20,7 +20,6 @@ import { FiltersPanel } from './FiltersPanel';
 import { ThisWeekSkeleton } from './Skeletons';
 import { getThisWeek } from '@/lib/thisWeek';
 import {
-  getDateWindow,
   dateRangeLabel,
   timeAgo,
   groupByDate,
@@ -67,21 +66,22 @@ export function EventFeed({ events, venues }: Props) {
     lastUpdated,
     isFreshData,
   } = useEventPool({ events });
-  
-  // Persisted filters (venue, vibe, community, date) — survive page reloads
-  const [venueArray, setVenueArray] = useLocalStorage<number[]>('bca_venues', []);
-  const [venueKeyArray, setVenueKeyArray] = useLocalStorage<string[]>('bca_venue_keys', []);
-  const [dateRange, setDateRange] = useLocalStorage<string>('bca_date', 'all');
-  const [selectedVibe, setSelectedVibe] = useLocalStorage<Vibe | null>('bca_vibe', null);
-  const [selectedCommunity, setSelectedCommunity] = useLocalStorage<Community | null>('bca_community', null);
-  // Session-only UI state
-  const [showFavourites, setShowFavourites] = useState(false);
+
+  // Filters (shared with the "Coming up" page via useFilters)
+  const {
+    passes,
+    venueArray, setVenueArray,
+    venueKeyArray, setVenueKeyArray,
+    selectedVenues,
+    selectedVenueKeys,
+    dateRange, setDateRange,
+    selectedVibe, setSelectedVibe,
+    selectedCommunity, setSelectedCommunity,
+    showFavourites, setShowFavourites,
+  } = useFilters({ events: qualityEvents, favouriteSet, hiddenSet });
+
+  // Session-only UI state: opens the Surprise me box
   const [showMore, setShowMore] = useState(false);
-
-  const selectedVenues = useMemo(() => new Set(venueArray), [venueArray]);
-  const selectedVenueKeys = useMemo(() => new Set(venueKeyArray), [venueKeyArray]);
-
-  const dateWindow = useMemo(() => getDateWindow(dateRange), [dateRange]);
 
   // Once the user actively filters (community / vibe / venue / favourites), we drop the
   // cap and filter the full pool — so tapping "Queer Berlin" reveals the WHOLE queer feed,
@@ -121,34 +121,7 @@ export function EventFeed({ events, venues }: Props) {
     return map;
   }, [qualityEvents]);
 
-  // Single source of truth for filtering. `skip` lets us compute each filter
-  // dimension's badge count as if that one dimension were not yet applied, so
-  // the counts always reflect the *combined* active filters (no misleading
-  // standalone numbers that resolve to zero results).
-  const passes = useCallback(
-    (
-      e: Event,
-      skip?: { vibe?: boolean; community?: boolean; venue?: boolean },
-    ): boolean => {
-      if (hiddenSet.has(e.id)) return false;
-      if (showFavourites) {
-        if (!favouriteSet.has(e.id)) return false;
-      } else if (
-        !skip?.venue &&
-        (selectedVenues.size > 0 || selectedVenueKeys.size > 0) &&
-        !selectedVenues.has(e.venue_id) &&
-        !(e.venue_key && selectedVenueKeys.has(e.venue_key))
-      ) {
-        return false;
-      }
-      if (!skip?.vibe && selectedVibe && !(vibesByEvent.get(e.id) ?? []).includes(selectedVibe)) return false;
-      if (!skip?.community && selectedCommunity && !(communitiesByEvent.get(e.id) ?? []).includes(selectedCommunity)) return false;
-      const t = new Date(e.start_time).getTime();
-      if (t < dateWindow.start || t > dateWindow.end) return false;
-      return true;
-    },
-    [hiddenSet, showFavourites, favouriteSet, selectedVenues, selectedVenueKeys, selectedVibe, vibesByEvent, selectedCommunity, communitiesByEvent, dateWindow],
-  );
+  
 
   const filtered = useMemo(() => baseEvents.filter(e => passes(e)), [baseEvents, passes]);
 

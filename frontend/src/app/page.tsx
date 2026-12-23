@@ -63,10 +63,7 @@ export default async function Home() {
   // (i.e. present in the fetched list). Empty until interaction data accrues.
   const trendingScores = await getTrendingScores({ limit: 12 });
   const eventById = new Map(events.map(e => [e.id, e]));
-  const trendingEvents = trendingScores
-    .map(s => eventById.get(s.eventId))
-    .filter((e): e is Event => !!e)
-    .slice(0, 8);
+
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">

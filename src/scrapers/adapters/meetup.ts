@@ -65,8 +65,9 @@ export class MeetUpAdapter implements WebsiteAdapter {
                 }
 
                 if (events && events.length > 0) {
-                    allEvents.push(...events);
-                    console.log(`[${this.sourceName}][${slug}] Captured ${events.length} events.`);
+                    const ownEvents = events.filter((e) => e.event_url?.toLowerCase().includes(groupUrl.toLowerCase()));
+                    allEvents.push(...ownEvents);
+                    console.log(`[${this.sourceName}][${slug}] Captured ${ownEvents.length} events (dropped ${events.length - ownEvents.length} from other groups).`);
                 } else {
                     console.error(`[${this.sourceName}][${slug}] No events obtained for this group.`);
                 }
