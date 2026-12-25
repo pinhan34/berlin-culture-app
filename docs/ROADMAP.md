@@ -51,7 +51,8 @@ Tier 2a (server-side anonymous `interactions`) is done. See PERSONALIZATION.
 | Item | Status | Effort | Notes |
 | --- | --- | --- | --- |
 | **Venue Model Phase 1 (presentation)** | ✅ | — | Parse real venue from aggregator titles, lower aggregator caps, regroup venue filter. See VENUE_MODEL. |
-| **Venue Model Phase 2 (schema)** | ⬜ | ~1–2 days | Add `source` / `venue_name` / `venue_key` columns + scraper write path + backfill. Enables honest venue chips, per-real-venue capping, geo later. Spec in VENUE_MODEL. |
+| **Venue Model Phase 2 (schema)** | ✅ | ~1–2 days | Add `source` / `venue_name` / `venue_key` columns + scraper write path + backfill. Enables honest venue chips, per-real-venue capping, geo later. Spec in VENUE_MODEL. |
+| **Shared scraper dates (`src/scrapers/dates.ts`)** | ⬜ | ~1 day | Every adapter parses dates its own way (Flutgraben, ART at Berlin, Telegram, Festsaal). Collect the shared parts in one file: month names (EN + DE), "2 pm" → 14:00, and Berlin time → UTC. Most adapters write Berlin time with a `Z`, so times are likely 1 hour off; only Festsaal converts correctly (`berlinToUTCISO`). Flutgraben also takes the END day of a range like "6–13 December" as the start. |
 
 ## F. Premium (#22)
 | Item | Status | Effort | Notes |

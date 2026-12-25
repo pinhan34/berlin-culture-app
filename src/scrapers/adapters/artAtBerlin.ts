@@ -1,15 +1,28 @@
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import type { WebsiteAdapter, NormalizedEvent } from '../interfaces.js';
 import { normalizeVenueKey } from '../venueKey.js';
 
 const SOURCE = 'art-at-berlin';
 
+// The vernissage calendar writes dates like "2026-12-5T18:00+1:00" (no zero padding),
+// which new Date() can't read. Pad the parts, then let Date convert to UTC.
+function parseLooseIso(value: string): string | null {
+    const m = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{2})(?::\d{2})?([+-])(\d{1,2}):?(\d{2})$/);
+    if (!m) return null;
+    const [, y, mo, d, h, mi, sign, oh, om] = m;
+    const pad = (s: string | undefined) => (s ?? '').padStart(2, '0');
+    const date = new Date(`${y}-${pad(mo)}-${pad(d)}T${pad(h)}:${mi}:00${sign}${pad(oh)}:${om}`);
+    return isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 export class ArtAtBerlinAdapter implements WebsiteAdapter {
     sourceName = 'ART at Berlin';
     venueId = 8;
-    targetUrl = 'https://www.artatberlin.com/';
+    targetUrl = 'https://www.artatberlin.com/ausstellungen-berlin-contemporary-art-berlin-galerien-museen/';
+    targetUrlVernissages = 'https://www.artatberlin.com/kalender-fuer-vernissagen-ausstellungen-berlin-events/';
 
     async scrape(): Promise<NormalizedEvent[]> {
+
         console.log(`[${this.sourceName}] Starting scrape...`);
 
         const headless = process.env['DEBUG_HEADED'] !== '1';
@@ -19,19 +32,18 @@ export class ArtAtBerlinAdapter implements WebsiteAdapter {
 
         try {
             await page.goto(this.targetUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-            await page.waitForSelector('.entry-content h3', {
+            await page.waitForSelector('.item-title h3', {
                 state: 'attached',
                 timeout: 15000,
             });
 
-            const events = await page.evaluate((venueId: number) => {
+            const exhibitions = await page.evaluate((venueId: number) => {
                 const batch: any[] = [];
                 const seen = new Set<string>();
                 const now = new Date();
                 now.setHours(0, 0, 0, 0);
 
-                const dateRangeRe = /(\d{1,2})\.(\d{2})\.\s*[-–]\s*(\d{1,2})\.(\d{2})\.(\d{4})/;
-
+                const dateRangeRe = /(\d{1,2})\.(\d{2})\.(\d{4})?\s*[-–]\s*(\d{1,2})\.(\d{2})\.(\d{4})/;
                 const headings = document.querySelectorAll('h3');
 
                 headings.forEach(h3 => {
@@ -43,10 +55,12 @@ export class ArtAtBerlinAdapter implements WebsiteAdapter {
 
                     const startDay = (dateMatch[1] ?? '').padStart(2, '0');
                     const startMonth = (dateMatch[2] ?? '').padStart(2, '0');
-                    const endDay = (dateMatch[3] ?? '').padStart(2, '0');
-                    const endMonth = (dateMatch[4] ?? '').padStart(2, '0');
-                    const year = dateMatch[5] ?? '';
+                    const endDay = (dateMatch[4] ?? '').padStart(2, '0');
+                    const endMonth = (dateMatch[5] ?? '').padStart(2, '0');
+                    const year = dateMatch[6] ?? '';
                     if (!year) return;
+                    // "15.12.2026–17.01.2027" has its own start year; the old "12.12.-10.01.2027" doesn't
+                    const startYear = dateMatch[3] ?? year;
 
                     const endDate = new Date(`${year}-${endMonth}-${endDay}`);
                     if (isNaN(endDate.getTime()) || endDate.getTime() < now.getTime()) return;
@@ -81,7 +95,7 @@ export class ArtAtBerlinAdapter implements WebsiteAdapter {
                     if (!title || title.length < 3) return;
 
                     // Duration from date range
-                    const startDate = new Date(`${year}-${startMonth}-${startDay}`);
+                    const startDate = new Date(`${startYear}-${startMonth}-${startDay}`);
                     let duration: string | null = null;
                     if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime())) {
                         const diffDays = Math.round(
@@ -102,8 +116,8 @@ export class ArtAtBerlinAdapter implements WebsiteAdapter {
                         eventUrl = parentLink.href;
                     }
 
-                    const startTime = `${year}-${startMonth}-${startDay}T12:00:00Z`;
-                    const key = `${title}|${year}-${startMonth}-${startDay}`;
+                    const startTime = `${startYear}-${startMonth}-${startDay}T12:00:00Z`;
+                    const key = `${title}|${startYear}-${startMonth}-${startDay}`;
                     if (seen.has(key)) return;
                     seen.add(key);
 
@@ -125,7 +139,7 @@ export class ArtAtBerlinAdapter implements WebsiteAdapter {
                 return batch;
             }, this.venueId);
 
-            const filtered = events
+            const filtered = exhibitions
                 .filter((e: any): e is NormalizedEvent & { galleryName: string | null } =>
                     !!e.title && !!e.start_time && !!e.venue_id)
                 .map((e: NormalizedEvent & { galleryName: string | null }): NormalizedEvent => {
@@ -139,12 +153,95 @@ export class ArtAtBerlinAdapter implements WebsiteAdapter {
                 });
 
             console.log(`[${this.sourceName}] Found ${filtered.length} current exhibitions.`);
-            return filtered;
+
+            // Own try/catch: if the calendar breaks, the exhibitions are still returned
+            let openings: NormalizedEvent[] = [];
+            try {
+                openings = await this.scrapeVernissages(page);
+            } catch (error) {
+                console.error(`[${this.sourceName}] Vernissages failed:`, error);
+            }
+
+            return [...filtered, ...openings];
         } catch (error) {
             console.error(`[${this.sourceName}] Scrape failed:`, error);
             return [];
         } finally {
             await browser.close();
         }
+    }
+
+    // Openings from the vernissage calendar. Each opening has its own ld+json
+    // <script> with "@type": "Event"; the page-level Yoast one has no such type and is skipped.
+    async scrapeVernissages(page: Page): Promise<NormalizedEvent[]> {
+        await page.goto(this.targetUrlVernissages, { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+        const raw = await page.evaluate(() => {
+            const items: {
+                name: string;
+                url: string;
+                startDate: string;
+                endDate: string | null;
+                description: string | null;
+                place: string | null;
+            }[] = [];
+
+            document.querySelectorAll('script[type="application/ld+json"]').forEach(script => {
+                try {
+                    const data = JSON.parse(script.textContent || '');
+                    if (data['@type'] !== 'Event' || !data.name || !data.url || !data.startDate) return;
+                    // The description is HTML; DOMParser turns it into plain text without running it
+                    const text = data.description
+                        ? new DOMParser().parseFromString(data.description, 'text/html').body.textContent?.trim() || null
+                        : null;
+                    items.push({
+                        name: data.name,
+                        url: data.url,
+                        startDate: data.startDate,
+                        endDate: data.endDate ?? null,
+                        description: text,
+                        place: data.location?.name ?? null,
+                    });
+                } catch {
+                    // not JSON we understand: skip this one
+                }
+            });
+            return items;
+        });
+
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        const openings: NormalizedEvent[] = [];
+        for (const item of raw) {
+            const start = parseLooseIso(item.startDate);
+            if (!start || new Date(start).getTime() < today.getTime()) continue;
+
+            const end = item.endDate ? parseLooseIso(item.endDate) : null;
+            let duration: string | null = null;
+            if (end) {
+                const hours = Math.round((new Date(end).getTime() - new Date(start).getTime()) / 3_600_000);
+                if (hours > 0) duration = hours === 1 ? '1 hour' : `${hours} hours`;
+            }
+
+            // "Artist | Title | Gallery" → "Opening: Artist: Title"
+            const parts = item.name.split('|').map(s => s.trim()).filter(s => s.length > 0);
+            if (parts.length >= 3) parts.pop();
+
+            openings.push({
+                venue_id: this.venueId,
+                title: `Opening: ${parts.join(': ')}`,
+                start_time: start,
+                duration,
+                event_url: item.url,
+                description: item.description,
+                source: SOURCE,
+                venue_name: item.place,
+                venue_key: item.place ? normalizeVenueKey(item.place) : null,
+            });
+        }
+
+        console.log(`[${this.sourceName}] Found ${openings.length} upcoming openings.`);
+        return openings;
     }
 }

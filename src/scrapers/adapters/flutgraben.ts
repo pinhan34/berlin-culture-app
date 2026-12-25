@@ -8,7 +8,7 @@ const VENUE_NAME = 'Flutgraben';
 export class FlutgrabenAdapter implements WebsiteAdapter {
     sourceName = 'Flutgraben';
     venueId = 6;
-    targetUrl = 'https://flutgraben.org/en/';
+    targetUrl = 'https://flutgraben.org/en/web/spree';
 
     async scrape(): Promise<NormalizedEvent[]> {
         console.log(`[${this.sourceName}] Starting scrape...`);
@@ -19,9 +19,9 @@ export class FlutgrabenAdapter implements WebsiteAdapter {
         const page = await context.newPage();
 
         try {
-            await page.goto(this.targetUrl, { waitUntil: 'networkidle', timeout: 30000 });
+            await page.goto(this.targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
-            await page.waitForSelector('article, .post, .news-item, .entry, main', {
+            await page.waitForSelector('#upstream , #in-flutgraben', {
                 timeout: 10000,
             }).catch(() => {
                 console.log(`[${this.sourceName}] Content selector wait timed out, proceeding with available DOM...`);
@@ -43,12 +43,28 @@ export class FlutgrabenAdapter implements WebsiteAdapter {
         const raw = await page.evaluate((venueId: number) => {
             const batch: any[] = [];
             const seen = new Set<string>();
-
-            // Flutgraben lists events as news/post blocks with dates in the text
-            // Try structured elements first, then fall back to scanning all text blocks
+            
+            // The cards have no links; the real ones are in the page's ld+json event list
+            const urlByName: Record<string, string> = {};
+            document.querySelectorAll('script[type="application/ld+json"]').forEach(script => {
+                try {
+                    const data = JSON.parse(script.textContent || '');
+                    for (const item of data['@graph'] ?? []) {
+                        if (item['@type'] === 'Event' && item.name && item.url) {
+                            urlByName[item.name] = item.url;
+                        }
+                    }
+                } catch {
+                    // not JSON we understand: cards still work, just without links
+                }
+            });
+            
+            // Each event is a .event-card inside the #upstream (coming up) or #in-flutgraben (now) section
+            
             const containers = document.querySelectorAll(
-                'article, .post, .news-item, .entry, .event, section, main > div'
+                '#upstream .event-card, #in-flutgraben .event-card'
             );
+            
 
             // Date patterns: "12.07.2025", "12.-20.07.2025", "27th of June 2025"
             const germanDateRegex = /(\d{1,2})[\.\-](?:\d{1,2}[\.\-])?(\d{2})\.(\d{4})/;
@@ -100,6 +116,7 @@ export class FlutgrabenAdapter implements WebsiteAdapter {
                 const eventDate = new Date(`${year}-${month}-${day}`);
                 const now = new Date();
                 now.setHours(0, 0, 0, 0);
+                
                 if (eventDate.getTime() < now.getTime()) return;
 
                 // Prefer specific headings (h2/h3) over generic h1 ("News")
@@ -116,8 +133,7 @@ export class FlutgrabenAdapter implements WebsiteAdapter {
                 if (!title || title.length < 3) return;
 
                 // Extract link
-                const linkEl = container.querySelector('a[href]') as HTMLAnchorElement;
-                const eventUrl = linkEl?.href ?? 'https://flutgraben.org/en/';
+                const eventUrl = urlByName[title] ?? null;
 
                 const key = `${title}|${year}-${month}-${day}`;
                 if (seen.has(key)) return;

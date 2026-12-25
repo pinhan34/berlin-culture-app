@@ -148,6 +148,8 @@ tables: `events`, `venues`, `interactions`, `subscribers`, `visits`.
 - Keep each edit scoped to the specific lines needed for the task. Don't reformat, reorganize, or "clean up" surrounding code as a side effect — unrelated changes make the diff noisy and hide the actual fix.
 - If a change genuinely requires touching many scattered lines, explain why before doing it, so I'm not surprised by a large diff.
 - After any edit, briefly summarize what changed and why, so I can follow the reasoning alongside the diff.
+- When a task from `docs/ROADMAP.md`, `.claude/plans/` or `.claude/specs/` is finished, update its
+  status (⬜ → ✅) and any notes that changed, as part of the same change, and say so in the summary.
 
 ### Docs (`docs/`)
 Product/strategy docs, not API references — read before large feature work in that area:
